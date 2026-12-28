@@ -7,7 +7,9 @@ on:
         default: true
         description: Read only
   schedule:
-    - cron: '2,17,32,47 * * * *'
+    - cron: '2,17,47 * * * *'
+    - cron: '32 0-5,7-23 * * *'
+    - cron: '32 6 * * *'
 permissions:
   contents: read
 concurrency:
@@ -15,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   limits:
-    if: github.ref == 'refs/heads/main' && github.event.repository.private && (github.event_name == 'workflow_dispatch' || vars.TIMER_ENABLED == 'true')
+    if: github.ref == 'refs/heads/main' && github.event.repository.private && (github.event_name == 'workflow_dispatch' || vars.TIMER_ENABLED == 'true' || (github.event.schedule == '32 6 * * *' && vars.PILOT_DATE == '2026-12-28'))
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
@@ -32,10 +34,12 @@ jobs:
       - run: npm install --ignore-scripts --prefix "$RUNNER_TEMP/cli" @openai/codex@0.172.0
       - name: Check window
         env:
+          ENABLED: ${{ vars.TIMER_ENABLED }}
           AUTH: ${{ secrets.CODEX_AUTH_JSON }}
           PROBE: ${{ inputs.probe }}
         run: |
           set -eu
+          if [[ "$GITHUB_EVENT_NAME" == schedule && "$ENABLED" != true && "$(date -u +%F)" != 2026-12-28 ]]; then exit 0; fi
           umask 077
           export CODEX_HOME="$RUNNER_TEMP/quota"
           export PATH="$RUNNER_TEMP/cli/node_modules/.bin:$PATH"
