@@ -2,6 +2,10 @@ name: Codex quota timer
 on:
   workflow_dispatch:
     inputs:
+      force_send:
+        type: boolean
+        default: false
+        description: Send one isolated greeting (override read-only mode)
       probe:
         type: boolean
         default: true
@@ -25,6 +29,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/cache/restore@v4
+        if: inputs.force_send != true
         with:
           path: |
             quota-state/state.json
@@ -38,6 +43,7 @@ jobs:
 
           GH_TOKEN: ${{ github.token }}
           AUTH: ${{ secrets.CODEX_AUTH_JSON }}
+          FORCE_SEND: ${{ github.event_name == 'workflow_dispatch' && inputs.force_send && github.run_attempt == 1 }}
           PROBE: ${{ inputs.probe }}
         run: |
           set -eu
@@ -51,12 +57,17 @@ jobs:
           export LIVE="$(gh api repos/$GITHUB_REPOSITORY/git/matching-refs/tags/quota-live --jq length)"
           [[ "$LIVE" == 0 || "$LIVE" == 1 ]] || exit 1
           unset GH_TOKEN
+          if [[ "${{ inputs.force_send }}" == true ]]; then
+            [[ "$FORCE_SEND" == true ]] || exit 1
+            python3 timer.py
+            exit 0
+          fi
           python3 timer.py
           if [[ "$PROBE" != true ]] && jq -e '.verified == true and .thread and (.pending != true)' quota-state/state.json >/dev/null && [[ "$LIVE" == 0 ]]; then
             echo "promote=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/cache/save@v4
-        if: always() && hashFiles('quota-state/state.json') != ''
+        if: always() && inputs.force_send != true && hashFiles('quota-state/state.json') != ''
         with:
           path: |
             quota-state/state.json

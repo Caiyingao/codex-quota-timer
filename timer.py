@@ -41,7 +41,29 @@ def limits():
         finally:
             proc.kill()
 
+def send(thread_id):
+    args = ["codex", "--sandbox", "read-only", "exec", "--skip-git-repo-check",
+            "--json", "-c", "model_reasoning_effort='low'"]
+    if thread_id:
+        args.extend(["resume", thread_id])
+    result = subprocess.run(args+["只回复嗨，不使用工具。"], capture_output=True,
+                            text=True, timeout=100, check=True)
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    thread = next(e["thread_id"] for e in events if e["type"] == "thread.started")
+    if not any(e["type"] == "turn.completed" for e in events) or thread != (thread_id or thread):
+        raise RuntimeError("Unexpected turn")
+    replies = [event["item"]["text"] for event in events if event["type"] == "item.completed"
+               and event["item"]["type"] == "agent_message"]
+    return thread, replies
+
+
 def run():
+    if os.environ.get("FORCE_SEND") == "true":
+        _, replies = send(None)
+        if len(replies) != 1 or replies[0].strip().rstrip("。！!") != "嗨":
+            raise RuntimeError("Unexpected greeting")
+        print("Manual turn completed: 嗨")
+        return
     data = json.loads(state.read_text()) if state.exists() else {"after": 0}
     if data.get("pending"):
         raise RuntimeError("Unconfirmed request; automatic sends blocked")
@@ -88,17 +110,8 @@ def run():
             return
     # Preserve the fixed thread and block duplicate requests on interruption.
     save({**data, "after": 9999999999, "pending": True})
-    args = ["codex", "--sandbox", "read-only", "exec", "--skip-git-repo-check",
-            "--json", "-c", "model_reasoning_effort='low'"]
-    if data.get("thread"):
-        args.extend(["resume", data["thread"]])
     start = now()
-    result = subprocess.run(args+["只回复嗨，不使用工具。"], capture_output=True,
-                            text=True, timeout=100, check=True)
-    events = [json.loads(line) for line in result.stdout.splitlines()]
-    thread = next(e["thread_id"] for e in events if e["type"] == "thread.started")
-    if not any(e["type"] == "turn.completed" for e in events) or thread != data.get("thread",thread):
-        raise RuntimeError("Unexpected turn")
+    thread, _ = send(data.get("thread"))
     finished = now()
 
     uuid.UUID(thread)
