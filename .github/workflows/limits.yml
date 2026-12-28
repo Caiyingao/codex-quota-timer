@@ -5,14 +5,13 @@ jobs:
   limits:
     runs-on: ubuntu-latest
     timeout-minutes: 3
-    env:
-      CODEX_HOME: ${{ runner.temp }}/quota
     steps:
       - run: npm install --ignore-scripts --prefix "$RUNNER_TEMP/cli" @openai/codex@0.172.0
       - name: Read both windows
         env:
           AUTH: ${{ secrets.CODEX_AUTH_JSON }}
         run: |
+          export CODEX_HOME="$RUNNER_TEMP/quota"
           python3 - <<'PY'
           import json, os, pathlib, subprocess
 
