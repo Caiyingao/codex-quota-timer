@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import subprocess
@@ -7,6 +8,8 @@ import shutil
 from pathlib import Path
 
 import sys
+
+CST = timezone(timedelta(hours=8))
 
 home = Path(os.environ.get("CODEX_HOME", "."))
 cache = Path("quota-state")
@@ -104,6 +107,9 @@ def run():
     if os.environ.get("PROBE") == "true":
         limits()
         print("Both windows read")
+        return
+    if not (6 <= datetime.now(CST).hour <= 23):
+        print("Outside daily window (06:00-23:59 CST); skipping")
         return
     if os.environ.get("LIVE") == "1" and not data.get("verified"):
         raise RuntimeError("Live state unavailable")
