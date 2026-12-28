@@ -10,8 +10,6 @@ on:
         type: boolean
         default: true
         description: Read only
-  schedule:
-    - cron: '7,27,47 22,23,0-13 * * *'
 permissions:
   contents: read
 concurrency:
@@ -31,8 +29,8 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: quota.enc
-          key: sealed-v2-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: sealed-v2-
+          key: sealed-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: sealed-v3-
       - name: Restore protected state
         if: hashFiles('quota.enc') != ''
         env:
@@ -84,7 +82,7 @@ jobs:
         if: always() && steps.seal.outcome == 'success'
         with:
           path: quota.enc
-          key: sealed-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          key: sealed-v3-${{ github.run_id }}-${{ github.run_attempt }}
   confirm:
     needs: limits
     if: needs.limits.outputs.promote == 'true'
@@ -97,7 +95,7 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: quota.enc
-          key: sealed-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          key: sealed-v3-${{ github.run_id }}-${{ github.run_attempt }}
           fail-on-cache-miss: true
       - name: Restore protected state
         env:
@@ -160,7 +158,7 @@ jobs:
         if: always() && steps.seal_confirm.outcome == 'success'
         with:
           path: quota.enc
-          key: sealed-v2-${{ github.run_id }}-${{ github.run_attempt }}-confirm
+          key: sealed-v3-${{ github.run_id }}-${{ github.run_attempt }}-confirm
   activate:
     needs: confirm
     permissions:

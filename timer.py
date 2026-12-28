@@ -225,7 +225,14 @@ def run():
         raise RuntimeError("Missing rollout")
     session = files[0]
     content = session.read_bytes()
-    if any(token.encode() in content for token in json.loads((home/"auth.json").read_text())["tokens"].values() if isinstance(token,str) and len(token)>20):
+    auth_tokens = json.loads((home / "auth.json").read_text())["tokens"]
+    secret_keys = ("id_token", "access_token", "refresh_token", "login_owner_id")
+    if any(
+        isinstance(auth_tokens.get(k), str)
+        and len(auth_tokens[k]) > 20
+        and auth_tokens[k].encode() in content
+        for k in secret_keys
+    ):
         raise RuntimeError("Sensitive session")
     destination = cache / session.relative_to(home)
     destination.parent.mkdir(parents=True, exist_ok=True)
