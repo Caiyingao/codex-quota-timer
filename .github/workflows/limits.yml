@@ -1,0 +1,59 @@
+name: Read Codex limits
+on: workflow_dispatch
+permissions: {}
+jobs:
+  limits:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      CODEX_HOME: ${{ runner.temp }}/quota
+    steps:
+      - run: npm install --ignore-scripts --prefix "$RUNNER_TEMP/cli" @openai/codex@0.172.0
+      - name: Read both windows
+        env:
+          AUTH: ${{ secrets.CODEX_AUTH_JSON }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess
+
+          auth = os.environ.pop("AUTH", "")
+          if not auth:
+              raise SystemExit("Missing CODEX_AUTH_JSON")
+          os.umask(0o077)
+          home = pathlib.Path(os.environ["CODEX_HOME"])
+          home.mkdir(exist_ok=True)
+          path = home / "auth.json"
+          path.write_text(auth)
+          try:
+              cli = os.environ["RUNNER_TEMP"] + "/cli/node_modules/.bin/codex"
+              init = {"clientInfo": {"name":"quota_reader","version":"1"}}
+              with subprocess.Popen([cli, "app-server"], stdin=-1, stdout=-1, stderr=-3, text=True) as proc:
+                  try:
+                      for i, method in enumerate(["initialize", "account/rateLimits/read"]):
+                          request = dict(id=i, method=method, params=init if not i else {})
+                          print(json.dumps(request), file=proc.stdin, flush=True)
+                          for line in proc.stdout:
+                              reply = json.loads(line)
+                              if reply.get("id") == i:
+                                  break
+                          else:
+                              raise SystemExit("No response")
+                      limits = reply.get("result", {}).get("rateLimits") or {}
+                      if limits.get("limitId") != "codex":
+                          raise SystemExit("No Codex limits")
+                      rows = []
+                      for key, minutes in [("primary", 300), ("secondary", 10080)]:
+                          window = limits.get(key) or {}
+                          used = window.get("usedPercent")
+                          reset = window.get("resetsAt")
+                          if window.get("windowDurationMins") != minutes or not isinstance(used, (float,int)) or not 0 <= used <= 100:
+                              raise SystemExit("Invalid quota")
+                          if reset is not None and not isinstance(reset,int):
+                              raise SystemExit("Invalid reset time")
+                          rows.append(f"{minutes} min: {100-used}% remaining, reset epoch: {reset}")
+                      print(*rows, sep="\n")
+                  finally:
+                      proc.kill()
+          finally:
+              path.unlink(missing_ok=True)
+          PY
