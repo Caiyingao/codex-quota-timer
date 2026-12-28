@@ -108,8 +108,8 @@ def run():
         limits()
         print("Both windows read")
         return
-    if not (6 <= datetime.now(CST).hour <= 23):
-        print("Outside daily window (06:00-23:59 CST); skipping")
+    if not (6 <= datetime.now(CST).hour < 22):
+        print("Outside daily window (06:00-22:00 CST); skipping")
         return
     if os.environ.get("LIVE") == "1" and not data.get("verified"):
         raise RuntimeError("Live state unavailable")
