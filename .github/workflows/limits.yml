@@ -29,20 +29,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/cache/restore@v4
-        id: restore
         if: inputs.force_send != true
         with:
           path: quota.enc
           key: sealed-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: sealed-v2-
-      - uses: actions/cache/restore@v4
-        if: inputs.force_send != true && hashFiles('quota.enc') == '' && github.event.repository.private
-        with:
-          path: |
-            quota-state/state.json
-            quota-state/sessions/**/*.jsonl
-          key: quota-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: quota-v1-
       - name: Restore protected state
         if: inputs.force_send != true && hashFiles('quota.enc') != ''
         env:
@@ -52,7 +43,6 @@ jobs:
       - name: Check window
         id: check
         env:
-
           GH_TOKEN: ${{ github.token }}
           AUTH: ${{ secrets.CODEX_AUTH_JSON }}
           FORCE_SEND: ${{ github.event_name == 'workflow_dispatch' && inputs.force_send && github.run_attempt == 1 }}
