@@ -6,10 +6,37 @@ import uuid
 import shutil
 from pathlib import Path
 
-home = Path(os.environ["CODEX_HOME"])
+import sys
+
+home = Path(os.environ.get("CODEX_HOME", "."))
 cache = Path("quota-state")
 cache.mkdir(exist_ok=True)
 state = cache / "state.json"
+def protect(mode):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    cipher = AESGCM(bytes.fromhex(os.environ.pop("QUOTA_KEY").strip()))
+    path = Path("quota.enc")
+    context = b"codex-quota-v2"
+    if mode == "pack":
+        files = [state, *cache.glob("sessions/**/*.jsonl")]
+        payload = {str(f.relative_to(cache)): f.read_text() for f in files}
+        nonce = os.urandom(12)
+        path.write_bytes(nonce + cipher.encrypt(nonce, json.dumps(payload).encode(), context))
+        return
+    raw = path.read_bytes()
+    payload = json.loads(cipher.decrypt(raw[:12], raw[12:], context))
+    for name, body in payload.items():
+        dest = cache / name
+        if not dest.resolve().is_relative_to(cache.resolve()) or not (dest == state or dest.match("*.jsonl")):
+            raise ValueError("Unexpected state path")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(body)
+    print("Authenticated state restored")
+
+if sys.argv[1:] in (["pack"], ["unpack"]):
+    protect(sys.argv[1])
+    sys.exit(0)
+
 now = lambda: int(time.time())
 
 def save(data):
@@ -36,7 +63,6 @@ def limits():
             if (quota["limitId"] != "codex" or short["windowDurationMins"] != 300
                     or week["windowDurationMins"] != 10080):
                 raise ValueError("Unexpected quota")
-            print("Remaining:", 100-short["usedPercent"], 100-week["usedPercent"], "reset:", short["resetsAt"], week["resetsAt"], flush=True)
             return short, week["usedPercent"]
         finally:
             proc.kill()
@@ -77,6 +103,7 @@ def run():
         print("Restored fixed session")
     if os.environ.get("PROBE") == "true":
         limits()
+        print("Both windows read")
         return
     if os.environ.get("LIVE") == "1" and not data.get("verified"):
         raise RuntimeError("Live state unavailable")
@@ -138,7 +165,7 @@ def run():
             observed = deadline
             continue
         save(dict(after=start+3600, deadline=deadline, verified=True, thread=thread))
-        print("verified", deadline, flush=True)
+        print("Countdown verified", flush=True)
         return
     raise RuntimeError("Unconfirmed countdown")
 

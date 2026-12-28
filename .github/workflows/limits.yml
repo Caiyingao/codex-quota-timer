@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   limits:
-    if: github.ref == 'refs/heads/main' && github.event.repository.private
+    if: github.ref == 'refs/heads/main' && github.repository_id == '1514499372'
     outputs:
       promote: ${{ steps.check.outputs.promote }}
     runs-on: ubuntu-latest
@@ -29,13 +29,25 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/cache/restore@v4
+        id: restore
         if: inputs.force_send != true
+        with:
+          path: quota.enc
+          key: sealed-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: sealed-v2-
+      - uses: actions/cache/restore@v4
+        if: inputs.force_send != true && hashFiles('quota.enc') == '' && github.event.repository.private
         with:
           path: |
             quota-state/state.json
             quota-state/sessions/**/*.jsonl
           key: quota-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: quota-v1-
+      - name: Restore protected state
+        if: inputs.force_send != true && hashFiles('quota.enc') != ''
+        env:
+          QUOTA_KEY: ${{ secrets.QUOTA_CACHE_KEY }}
+        run: /usr/bin/python3 timer.py unpack
       - run: npm install --ignore-scripts --prefix "$RUNNER_TEMP/cli" @openai/codex@0.172.0
       - name: Check window
         id: check
@@ -66,26 +78,35 @@ jobs:
           if [[ "$PROBE" != true ]] && jq -e '.verified == true and .thread and (.pending != true)' quota-state/state.json >/dev/null && [[ "$LIVE" == 0 ]]; then
             echo "promote=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/cache/save@v4
+      - name: Protect state before caching
+        id: seal
         if: always() && inputs.force_send != true && hashFiles('quota-state/state.json') != ''
+        env:
+          QUOTA_KEY: ${{ secrets.QUOTA_CACHE_KEY }}
+        run: /usr/bin/python3 timer.py pack
+      - uses: actions/cache/save@v4
+        if: always() && steps.seal.outcome == 'success'
         with:
-          path: |
-            quota-state/state.json
-            quota-state/sessions/**/*.jsonl
-          key: quota-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: quota.enc
+          key: sealed-v2-${{ github.run_id }}-${{ github.run_attempt }}
   confirm:
     needs: limits
     if: needs.limits.outputs.promote == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/cache/restore@v4
         with:
-          path: |
-            quota-state/state.json
-            quota-state/sessions/**/*.jsonl
-          key: quota-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: quota.enc
+          key: sealed-v2-${{ github.run_id }}-${{ github.run_attempt }}
           fail-on-cache-miss: true
+      - name: Restore protected state
+        env:
+          QUOTA_KEY: ${{ secrets.QUOTA_CACHE_KEY }}
+        run: /usr/bin/python3 timer.py unpack
       - run: npm install --ignore-scripts --prefix "$RUNNER_TEMP/cli" @openai/codex@0.172.0
       - name: Verify restored thread and countdown
         env:
