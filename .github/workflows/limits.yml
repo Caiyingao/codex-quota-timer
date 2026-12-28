@@ -29,13 +29,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/cache/restore@v4
-        if: inputs.force_send != true
         with:
           path: quota.enc
           key: sealed-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: sealed-v2-
       - name: Restore protected state
-        if: inputs.force_send != true && hashFiles('quota.enc') != ''
+        if: hashFiles('quota.enc') != ''
         env:
           QUOTA_KEY: ${{ secrets.QUOTA_CACHE_KEY }}
         run: /usr/bin/python3 timer.py unpack
@@ -53,8 +52,12 @@ jobs:
           export CODEX_HOME="$RUNNER_TEMP/quota"
           export PATH="$RUNNER_TEMP/cli/node_modules/.bin:$PATH"
           mkdir -p "$CODEX_HOME"
-          trap 'rm -f "$CODEX_HOME/auth.json"' EXIT
-          printf '%s' "$AUTH" > "$CODEX_HOME/auth.json"
+          cleanup() {
+            python3 timer.py capture-auth || true
+            rm -f "$CODEX_HOME/auth.json"
+          }
+          trap cleanup EXIT
+          AUTH="$AUTH" python3 timer.py select-auth
           unset AUTH
           export LIVE="$(gh api repos/$GITHUB_REPOSITORY/git/matching-refs/tags/quota-live --jq length)"
           [[ "$LIVE" == 0 || "$LIVE" == 1 ]] || exit 1
@@ -70,10 +73,13 @@ jobs:
           fi
       - name: Protect state before caching
         id: seal
-        if: always() && inputs.force_send != true && hashFiles('quota-state/state.json') != ''
+        if: always() && (hashFiles('quota-state/state.json') != '' || hashFiles('quota-state/auth.json') != '')
         env:
           QUOTA_KEY: ${{ secrets.QUOTA_CACHE_KEY }}
-        run: /usr/bin/python3 timer.py pack
+        run: |
+          set -eu
+          trap 'rm -f quota-state/auth.json' EXIT
+          /usr/bin/python3 timer.py pack
       - uses: actions/cache/save@v4
         if: always() && steps.seal.outcome == 'success'
         with:
@@ -106,8 +112,12 @@ jobs:
           umask 077
           export CODEX_HOME="$RUNNER_TEMP/confirm"
           mkdir -p "$CODEX_HOME"
-          trap 'rm -f "$CODEX_HOME/auth.json"' EXIT
-          printf '%s' "$AUTH" > "$CODEX_HOME/auth.json"
+          cleanup() {
+            python3 timer.py capture-auth || true
+            rm -f "$CODEX_HOME/auth.json"
+          }
+          trap cleanup EXIT
+          AUTH="$AUTH" python3 timer.py select-auth
           unset AUTH
           cp -R quota-state/sessions "$CODEX_HOME/"
           python3 - <<'PY'
@@ -137,6 +147,20 @@ jobs:
               finally:
                   proc.kill()
           PY
+      - name: Protect state before caching
+        id: seal_confirm
+        if: always() && (hashFiles('quota-state/state.json') != '' || hashFiles('quota-state/auth.json') != '')
+        env:
+          QUOTA_KEY: ${{ secrets.QUOTA_CACHE_KEY }}
+        run: |
+          set -eu
+          trap 'rm -f quota-state/auth.json' EXIT
+          /usr/bin/python3 timer.py pack
+      - uses: actions/cache/save@v4
+        if: always() && steps.seal_confirm.outcome == 'success'
+        with:
+          path: quota.enc
+          key: sealed-v2-${{ github.run_id }}-${{ github.run_attempt }}-confirm
   activate:
     needs: confirm
     permissions:

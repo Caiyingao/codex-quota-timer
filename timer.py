@@ -15,29 +15,101 @@ home = Path(os.environ.get("CODEX_HOME", "."))
 cache = Path("quota-state")
 cache.mkdir(exist_ok=True)
 state = cache / "state.json"
+auth_cache = cache / "auth.json"
+
+
+def parse_auth(raw):
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    tokens = data.get("tokens")
+    if not isinstance(tokens, dict) or not isinstance(tokens.get("refresh_token"), str) or not tokens["refresh_token"]:
+        return None
+    ts = None
+    last = data.get("last_refresh")
+    if isinstance(last, str) and last:
+        try:
+            ts = datetime.fromisoformat(last.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            ts = None
+    return raw, data, ts
+
+
+def select_auth():
+    secret_entry = parse_auth(os.environ.pop("AUTH", ""))
+    cached_entry = parse_auth(auth_cache.read_text()) if auth_cache.exists() else None
+    if cached_entry and secret_entry:
+        c_ts, s_ts = cached_entry[2], secret_entry[2]
+        if c_ts is not None and (s_ts is None or c_ts >= s_ts):
+            chosen, source = cached_entry, "cached auth.json"
+        else:
+            chosen, source = secret_entry, "secret CODEX_AUTH_JSON"
+    elif cached_entry:
+        chosen, source = cached_entry, "cached auth.json"
+    elif secret_entry:
+        chosen, source = secret_entry, "secret CODEX_AUTH_JSON"
+    else:
+        raise SystemExit("No valid Codex auth.json available")
+    home.mkdir(parents=True, exist_ok=True)
+    os.chmod(home, 0o700)
+    target = home / "auth.json"
+    target.write_text(chosen[0])
+    os.chmod(target, 0o600)
+    print(f"Using {source} (last_refresh={chosen[1].get('last_refresh')})")
+
+
+def capture_auth():
+    src = home / "auth.json"
+    if not src.exists():
+        return
+    entry = parse_auth(src.read_text())
+    if not entry:
+        return
+    cache.mkdir(parents=True, exist_ok=True)
+    tmp = auth_cache.with_suffix(".tmp")
+    tmp.write_text(entry[0])
+    os.chmod(tmp, 0o600)
+    tmp.replace(auth_cache)
+    print(f"Captured auth.json (last_refresh={entry[1].get('last_refresh')})")
+
+
 def protect(mode):
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     cipher = AESGCM(bytes.fromhex(os.environ.pop("QUOTA_KEY").strip()))
     path = Path("quota.enc")
     context = b"codex-quota-v2"
     if mode == "pack":
-        files = [state, *cache.glob("sessions/**/*.jsonl")]
+        files = [f for f in (state, auth_cache, *cache.glob("sessions/**/*.jsonl")) if f.exists()]
         payload = {str(f.relative_to(cache)): f.read_text() for f in files}
         nonce = os.urandom(12)
         path.write_bytes(nonce + cipher.encrypt(nonce, json.dumps(payload).encode(), context))
+        print(f"Encrypted state saved ({len(payload)} files)")
         return
     raw = path.read_bytes()
     payload = json.loads(cipher.decrypt(raw[:12], raw[12:], context))
     for name, body in payload.items():
         dest = cache / name
-        if not dest.resolve().is_relative_to(cache.resolve()) or not (dest == state or dest.match("*.jsonl")):
+        if not dest.resolve().is_relative_to(cache.resolve()) or not (
+            dest == state or dest == auth_cache or dest.match("*.jsonl")
+        ):
             raise ValueError("Unexpected state path")
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(body)
-    print("Authenticated state restored")
+        if dest == auth_cache:
+            os.chmod(dest, 0o600)
+    print(f"Authenticated state restored ({len(payload)} files)")
 
 if sys.argv[1:] in (["pack"], ["unpack"]):
     protect(sys.argv[1])
+    sys.exit(0)
+if sys.argv[1:] == ["select-auth"]:
+    select_auth()
+    sys.exit(0)
+if sys.argv[1:] == ["capture-auth"]:
+    capture_auth()
     sys.exit(0)
 
 now = lambda: int(time.time())
