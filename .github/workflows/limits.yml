@@ -7,9 +7,7 @@ on:
         default: true
         description: Read only
   schedule:
-    - cron: '2,17,47 * * * *'
-    - cron: '32 0-5,7-23 * * *'
-    - cron: '32 6 * * *'
+    - cron: '2,17,32,47 * * * *'
 permissions:
   contents: read
 concurrency:
@@ -17,7 +15,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   limits:
-    if: github.ref == 'refs/heads/main' && github.event.repository.private && (github.event_name == 'workflow_dispatch' || vars.TIMER_ENABLED == 'true' || (github.event.schedule == '32 6 * * *' && vars.PILOT_DATE == '2026-12-28'))
+    if: github.ref == 'refs/heads/main' && github.event.repository.private
+    outputs:
+      promote: ${{ steps.check.outputs.promote }}
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
@@ -33,13 +33,14 @@ jobs:
           restore-keys: quota-v1-
       - run: npm install --ignore-scripts --prefix "$RUNNER_TEMP/cli" @openai/codex@0.172.0
       - name: Check window
+        id: check
         env:
-          ENABLED: ${{ vars.TIMER_ENABLED }}
+
+          GH_TOKEN: ${{ github.token }}
           AUTH: ${{ secrets.CODEX_AUTH_JSON }}
           PROBE: ${{ inputs.probe }}
         run: |
           set -eu
-          if [[ "$GITHUB_EVENT_NAME" == schedule && "$ENABLED" != true && "$(date -u +%F)" != 2026-12-28 ]]; then exit 0; fi
           umask 077
           export CODEX_HOME="$RUNNER_TEMP/quota"
           export PATH="$RUNNER_TEMP/cli/node_modules/.bin:$PATH"
@@ -47,7 +48,13 @@ jobs:
           trap 'rm -f "$CODEX_HOME/auth.json"' EXIT
           printf '%s' "$AUTH" > "$CODEX_HOME/auth.json"
           unset AUTH
+          export LIVE="$(gh api repos/$GITHUB_REPOSITORY/git/matching-refs/tags/quota-live --jq length)"
+          [[ "$LIVE" == 0 || "$LIVE" == 1 ]] || exit 1
+          unset GH_TOKEN
           python3 timer.py
+          if [[ "$PROBE" != true ]] && jq -e '.verified == true and .thread and (.pending != true)' quota-state/state.json >/dev/null && [[ "$LIVE" == 0 ]]; then
+            echo "promote=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/cache/save@v4
         if: always() && hashFiles('quota-state/state.json') != ''
         with:
@@ -55,3 +62,66 @@ jobs:
             quota-state/state.json
             quota-state/sessions/**/*.jsonl
           key: quota-v1-${{ github.run_id }}-${{ github.run_attempt }}
+  confirm:
+    needs: limits
+    if: needs.limits.outputs.promote == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            quota-state/state.json
+            quota-state/sessions/**/*.jsonl
+          key: quota-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - run: npm install --ignore-scripts --prefix "$RUNNER_TEMP/cli" @openai/codex@0.172.0
+      - name: Verify restored thread and countdown
+        env:
+          AUTH: ${{ secrets.CODEX_AUTH_JSON }}
+        run: |
+          set -eu
+          umask 077
+          export CODEX_HOME="$RUNNER_TEMP/confirm"
+          mkdir -p "$CODEX_HOME"
+          trap 'rm -f "$CODEX_HOME/auth.json"' EXIT
+          printf '%s' "$AUTH" > "$CODEX_HOME/auth.json"
+          unset AUTH
+          cp -R quota-state/sessions "$CODEX_HOME/"
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess, time
+          state = json.loads(pathlib.Path("quota-state/state.json").read_text())
+          if not state.get("verified") or state.get("pending"):
+              raise SystemExit("Unverified state")
+          cli = os.environ["RUNNER_TEMP"] + "/cli/node_modules/.bin/codex"
+          init = {"clientInfo": {"name":"quota_confirm","version":"1"}}
+          with subprocess.Popen([cli, "app-server"], stdin=-1, stdout=-1, stderr=-3, text=True) as proc:
+              try:
+                  def request(i, method, params):
+                      print(json.dumps(dict(id=i, method=method, params=params)), file=proc.stdin, flush=True)
+                      for line in proc.stdout:
+                          reply = json.loads(line)
+                          if reply.get("id") == i:
+                              return reply["result"]
+                      raise RuntimeError("No response")
+                  request(0, "initialize", init)
+                  thread = request(1, "thread/read", {"threadId":state["thread"],"includeTurns":True})["thread"]
+                  if thread["id"] != state["thread"] or thread["turns"][-1]["status"] != "completed":
+                      raise SystemExit("Thread not restored")
+                  limits = request(2, "account/rateLimits/read", {})["rateLimits"]
+                  if limits["limitId"] != "codex" or limits["primary"]["resetsAt"] != state["deadline"] or state["deadline"] <= time.time():
+                      raise SystemExit("Deadline mismatch")
+                  print("Session and countdown confirmed")
+              finally:
+                  proc.kill()
+          PY
+  activate:
+    needs: confirm
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish activation marker
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/quota-live -f sha="$GITHUB_SHA" --silent

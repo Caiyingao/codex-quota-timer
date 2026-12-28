@@ -53,14 +53,17 @@ def run():
 
         shutil.copytree(cache / "sessions", home / "sessions")
         print("Restored fixed session")
+    if os.environ.get("PROBE") == "true":
+        limits()
+        return
+    if os.environ.get("LIVE") == "1" and not data.get("verified"):
+        raise RuntimeError("Live state unavailable")
     if now() < data["after"]:
         return
     data["after"] = now() + 3600
     save(data)
     short, used = limits()
-    if os.environ.get("PROBE") == "true":
-        print("Read only")
-        return
+
     reset = short["resetsAt"] or 0
     if reset > now():
         data["after"] = min(data["after"], reset + 5)
@@ -121,7 +124,7 @@ def run():
         if deadline != observed:
             observed = deadline
             continue
-        save(dict(after=start+3600, verified=True, thread=thread))
+        save(dict(after=start+3600, deadline=deadline, verified=True, thread=thread))
         print("verified", deadline, flush=True)
         return
     raise RuntimeError("Unconfirmed countdown")
