@@ -135,8 +135,8 @@ jobs:
                               return reply["result"]
                       raise RuntimeError("No response")
                   request(0, "initialize", init)
-                  thread = request(1, "thread/read", {"threadId":state["thread"],"includeTurns":True})["thread"]
-                  if thread["id"] != state["thread"] or thread["turns"][-1]["status"] != "completed":
+                  thread = request(1, "thread/resume", {"threadId": state["thread"]})["thread"]
+                  if thread["id"] != state["thread"] or not thread.get("turns") or thread["turns"][-1]["status"] != "completed":
                       raise SystemExit("Thread not restored")
                   limits = request(2, "account/rateLimits/read", {})["rateLimits"]
                   if limits["limitId"] != "codex" or limits["primary"]["resetsAt"] != state["deadline"] or state["deadline"] <= time.time():
